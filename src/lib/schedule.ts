@@ -10,6 +10,21 @@ import {
 } from 'date-fns'
 import type { Reminder, ReminderKind } from '@/lib/types'
 
+/** Calendar date for HTML date inputs (local timezone). */
+export function reminderDateInputValue(value: string) {
+  const parsed = new Date(value)
+  if (!isValid(parsed)) return value.slice(0, 10)
+  const y = parsed.getFullYear()
+  const m = String(parsed.getMonth() + 1).padStart(2, '0')
+  const d = String(parsed.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+export function fireIsoFromDateInput(dateInput: string, time: string) {
+  const day = dateInput.length > 10 ? reminderDateInputValue(dateInput) : dateInput
+  return applyTime(new Date(`${day}T12:00:00`), time).toISOString()
+}
+
 export function parseReminderTime(value: string) {
   const parts = value.split(':')
   const hourPart = Number(parts[0])
@@ -56,6 +71,19 @@ function intervalAnchor(reminder: Reminder) {
 export function getReminderDueAt(reminder: Reminder, now = new Date()): Date | null {
   if (reminder.kind === 'once') return safeDate(reminder.fireAt)
 
+  if (reminder.kind === 'multi') {
+    const dates = (reminder.fireDates ?? [])
+      .map((d) => {
+        const parsed = safeDate(d)
+        if (!parsed) return null
+        return applyTime(new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()), reminder.time)
+      })
+      .filter((d): d is Date => d !== null)
+      .filter((d) => d.getTime() > now.getTime())
+      .sort((a, b) => a.getTime() - b.getTime())
+    return dates[0] ?? null
+  }
+
   if (reminder.kind === 'monthly') {
     const day = clampMonthDay(reminder.monthDay)
     const withTime = (base: Date) =>
@@ -74,7 +102,7 @@ export function getReminderDueAt(reminder: Reminder, now = new Date()): Date | n
 }
 
 export function isReminderOverdue(reminder: Reminder, now = new Date()) {
-  if (reminder.kind === 'monthly') return false
+  if (reminder.kind === 'monthly' || reminder.kind === 'multi') return false
   const due = getReminderDueAt(reminder, now)
   if (!due) return false
   return due.getTime() <= now.getTime()
@@ -83,6 +111,7 @@ export function isReminderOverdue(reminder: Reminder, now = new Date()) {
 export function reminderKindLabel(kind: ReminderKind) {
   if (kind === 'once') return 'One time'
   if (kind === 'monthly') return 'Every month'
+  if (kind === 'multi') return 'Multiple dates'
   return 'Every few days'
 }
 
@@ -106,6 +135,21 @@ export function formatReminderSchedule(reminder: Reminder, now = new Date()) {
   if (reminder.kind === 'once') {
     if (!due) return 'No date set'
     return format(due, "EEE, d MMM yyyy 'at' h:mm a")
+  }
+  if (reminder.kind === 'multi') {
+    const total = (reminder.fireDates ?? []).length
+    const upcoming = (reminder.fireDates ?? [])
+      .map((d) => {
+        const parsed = safeDate(d)
+        if (!parsed) return null
+        return applyTime(new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()), reminder.time)
+      })
+      .filter((d): d is Date => d !== null)
+      .filter((d) => d.getTime() > now.getTime())
+      .sort((a, b) => a.getTime() - b.getTime())
+    const next = upcoming[0]
+    if (!next) return `${total} date${total === 1 ? '' : 's'} · All passed`
+    return `${upcoming.length} of ${total} upcoming · Next ${format(next, 'd MMM')} at ${timeLabel}`
   }
   if (reminder.kind === 'monthly') {
     return `Every month on the ${ordinalDay(reminder.monthDay ?? 1)} at ${timeLabel}`

@@ -1,13 +1,14 @@
 import { supabase } from '@/lib/supabase'
-import type {
-  Goal,
-  GoalPeriod,
-  GoalProgressEntry,
-  GoalReminderSlot,
-  Reminder,
-  ReminderKind,
-  Transaction,
-  UserProfile,
+import {
+  normalizeExpenseTag,
+  type Goal,
+  type GoalPeriod,
+  type GoalProgressEntry,
+  type GoalReminderSlot,
+  type Reminder,
+  type ReminderKind,
+  type Transaction,
+  type UserProfile,
 } from '@/lib/types'
 
 type Row = Record<string, unknown>
@@ -39,10 +40,15 @@ function optionalString(value: unknown) {
 }
 
 let paidWithColumn: boolean | null = null
+let expenseTagColumn: boolean | null = null
 
-function missingPaidColumn(error: { message?: string; code?: string } | null) {
+function missingNamedColumn(error: { message?: string; code?: string } | null, column: string) {
   if (!error) return false
-  return error.code === '42703' || /paid_with/i.test(error.message ?? '')
+  return new RegExp(column, 'i').test(error.message ?? '')
+}
+
+export function expenseTagColumnAvailable() {
+  return expenseTagColumn === true
 }
 
 export function transactionFromRow(row: Row): Transaction {
@@ -56,6 +62,7 @@ export function transactionFromRow(row: Row): Transaction {
     note: optionalString(row.note),
     date: asString(row.date),
     paidWith: paidRaw === 'online' || paidRaw === 'cash' ? paidRaw : undefined,
+    tag: type === 'expense' ? normalizeExpenseTag(row.expense_tag ?? row.tag) : undefined,
   }
 }
 
@@ -94,7 +101,8 @@ export function progressFromRow(row: Row): GoalProgressEntry {
 
 export function reminderFromRow(row: Row): Reminder {
   const kindRaw = asString(row.kind, 'once')
-  const kind: ReminderKind = kindRaw === 'monthly' || kindRaw === 'interval' ? kindRaw : 'once'
+  const kind: ReminderKind =
+    kindRaw === 'monthly' || kindRaw === 'interval' || kindRaw === 'multi' ? kindRaw : 'once'
   return {
     id: asString(row.id),
     title: asString(row.title),
@@ -106,6 +114,7 @@ export function reminderFromRow(row: Row): Reminder {
     intervalDays: row.interval_days == null ? undefined : asNumber(row.interval_days),
     intervalStartAt: optionalString(row.interval_start_at),
     lastCompletedAt: optionalString(row.last_completed_at),
+    fireDates: Array.isArray(row.fire_dates) ? (row.fire_dates as string[]) : undefined,
     enabled: Boolean(row.enabled),
     isActive: Boolean(row.is_active),
     createdAt: asString(row.created_at, new Date().toISOString()),
@@ -146,6 +155,7 @@ export function reminderToRow(userId: string, reminder: Reminder) {
     interval_days: reminder.intervalDays ?? null,
     interval_start_at: reminder.intervalStartAt ?? null,
     last_completed_at: reminder.lastCompletedAt ?? null,
+    fire_dates: reminder.fireDates ?? null,
     enabled: reminder.enabled,
     is_active: reminder.isActive,
     created_at: reminder.createdAt,
@@ -181,8 +191,14 @@ export async function saveProfile(profile: UserProfile) {
   fail(error)
 }
 
-const TX_COLUMNS = 'id, amount, type, category, note, date'
-const TX_COLUMNS_WITH_PAID = `${TX_COLUMNS}, paid_with`
+const TX_COLUMNS = ['id', 'amount', 'type', 'category', 'note', 'date']
+
+function txColumns() {
+  const parts = [...TX_COLUMNS]
+  if (paidWithColumn !== false) parts.push('paid_with')
+  if (expenseTagColumn !== false) parts.push('expense_tag')
+  return parts.join(', ')
+}
 
 function transactionQuery(userId: string, columns: string) {
   return supabase
@@ -192,22 +208,40 @@ function transactionQuery(userId: string, columns: string) {
     .order('date', { ascending: false })
 }
 
-export async function fetchTransactions() {
-  const userId = await requireUserId()
-  const columns: string = paidWithColumn === false ? TX_COLUMNS : TX_COLUMNS_WITH_PAID
-  const first = await transactionQuery(userId, columns)
-  if (first.error && paidWithColumn !== false && missingPaidColumn(first.error)) {
+function noteOptionalColumns(error: { message?: string; code?: string }) {
+  if (paidWithColumn !== false && missingNamedColumn(error, 'paid_with')) {
     paidWithColumn = false
-    const second = await transactionQuery(userId, TX_COLUMNS)
-    fail(second.error)
-    return (second.data ?? []).map((row) => transactionFromRow(row as unknown as Row))
+    return true
   }
-  fail(first.error)
-  paidWithColumn = true
-  return (first.data ?? []).map((row) => transactionFromRow(row as unknown as Row))
+  if (expenseTagColumn !== false && missingNamedColumn(error, 'expense_tag')) {
+    expenseTagColumn = false
+    return true
+  }
+  return false
 }
 
-function transactionRow(userId: string, tx: Transaction, includePaid: boolean) {
+function markOptionalColumnsReady() {
+  if (paidWithColumn !== false) paidWithColumn = true
+  if (expenseTagColumn !== false) expenseTagColumn = true
+}
+
+export async function fetchTransactions() {
+  const userId = await requireUserId()
+  let lastError: { message: string } | null = null
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const result = await transactionQuery(userId, txColumns())
+    if (!result.error) {
+      markOptionalColumnsReady()
+      return (result.data ?? []).map((row) => transactionFromRow(row as unknown as Row))
+    }
+    lastError = result.error
+    if (!noteOptionalColumns(result.error)) break
+  }
+  fail(lastError)
+  return []
+}
+
+function transactionRow(userId: string, tx: Transaction) {
   const row: Record<string, unknown> = {
     id: tx.id,
     user_id: userId,
@@ -218,33 +252,30 @@ function transactionRow(userId: string, tx: Transaction, includePaid: boolean) {
     date: tx.date,
     updated_at: new Date().toISOString(),
   }
-  if (includePaid) {
+  if (paidWithColumn !== false) {
     row.paid_with = tx.type === 'expense' ? (tx.paidWith === 'online' ? 'online' : 'cash') : null
+  }
+  if (expenseTagColumn !== false) {
+    row.expense_tag = tx.type === 'expense' ? (normalizeExpenseTag(tx.tag) ?? null) : null
   }
   return row
 }
 
 export async function upsertTransaction(tx: Transaction) {
   const userId = await requireUserId()
-  if (paidWithColumn === false) {
+  let lastError: { message: string } | null = null
+  for (let attempt = 0; attempt < 4; attempt++) {
     const { error } = await supabase
       .from('transactions')
-      .upsert(transactionRow(userId, tx, false), { onConflict: 'id' })
-    fail(error)
-    return
+      .upsert(transactionRow(userId, tx), { onConflict: 'id' })
+    if (!error) {
+      markOptionalColumnsReady()
+      return
+    }
+    lastError = error
+    if (!noteOptionalColumns(error)) break
   }
-  const { error } = await supabase
-    .from('transactions')
-    .upsert(transactionRow(userId, tx, true), { onConflict: 'id' })
-  if (error && missingPaidColumn(error)) {
-    paidWithColumn = false
-    const retry = await supabase
-      .from('transactions')
-      .upsert(transactionRow(userId, tx, false), { onConflict: 'id' })
-    fail(retry.error)
-    return
-  }
-  fail(error)
+  fail(lastError)
 }
 
 export async function deleteTransaction(id: string) {

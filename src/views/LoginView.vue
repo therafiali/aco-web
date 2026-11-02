@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { AlertCircle, Info } from '@lucide/vue'
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { errorText, notice, sendPasswordReset, signIn, signUp } from '@/lib/auth'
@@ -18,19 +19,20 @@ const message = ref<{ title: string; body: string; tone: 'info' | 'error' } | nu
 
 async function submit() {
   message.value = null
+
   if (mode.value === 'forgot') {
     if (!email.value.trim()) {
-      message.value = { title: 'Email required', body: 'Enter the email you use to sign in.', tone: 'error' }
+      message.value = { title: 'Email required', body: 'Enter the email you used to sign up.', tone: 'error' }
       return
     }
     busy.value = true
     try {
       await sendPasswordReset(email.value)
-      message.value = { title: 'Check your email', body: 'We sent a link to reset your password.', tone: 'info' }
+      message.value = { title: 'Check your inbox', body: 'A password reset link has been sent to your email.', tone: 'info' }
       mode.value = 'login'
       password.value = ''
     } catch (error) {
-      message.value = { title: 'Reset failed', body: errorText(error, 'Could not send the reset email.'), tone: 'error' }
+      message.value = { title: 'Reset failed', body: errorText(error, 'Could not send the reset email. Try again.'), tone: 'error' }
     } finally {
       busy.value = false
     }
@@ -38,7 +40,7 @@ async function submit() {
   }
 
   if (!email.value.trim() || !password.value.trim()) {
-    message.value = { title: 'Error', body: 'Email and password are required.', tone: 'error' }
+    message.value = { title: 'Required fields missing', body: 'Please enter your email and password.', tone: 'error' }
     return
   }
 
@@ -51,76 +53,128 @@ async function submit() {
       return
     }
     await signUp(email.value, password.value, name.value.trim())
-    message.value = { title: 'Check email', body: 'A confirmation link was sent to your email.', tone: 'info' }
+    message.value = { title: 'Check your inbox', body: 'A confirmation link was sent. Open it to activate your account.', tone: 'info' }
     mode.value = 'login'
     password.value = ''
   } catch (error) {
-    message.value = { title: 'Auth Error', body: errorText(error, 'Something went wrong.'), tone: 'error' }
+    message.value = { title: 'Something went wrong', body: errorText(error, 'Please try again.'), tone: 'error' }
   } finally {
     busy.value = false
+  }
+}
+
+function switchMode() {
+  message.value = null
+  if (mode.value === 'forgot') {
+    mode.value = 'login'
+  } else {
+    mode.value = mode.value === 'login' ? 'signup' : 'login'
   }
 }
 </script>
 
 <template>
-  <div class="flex min-h-screen items-center justify-center bg-background px-4 py-10">
-    <Card class="w-full max-w-md">
-      <CardHeader>
-        <p class="text-sm font-semibold tracking-[0.18em] text-primary">ACO</p>
-        <CardTitle>{{ mode === 'login' ? 'Sign in' : mode === 'signup' ? 'Create account' : 'Reset password' }}</CardTitle>
-        <CardDescription>
-          {{
-            mode === 'forgot'
-              ? 'Enter your account email and we will send a link to choose a new password.'
-              : 'Use the same email and password as the phone app.'
-          }}
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <form class="grid gap-4" @submit.prevent="submit">
-          <p
-            v-if="message"
-            class="rounded-lg px-3 py-2 text-sm"
-            :class="message.tone === 'error' ? 'bg-destructive/10 text-destructive' : 'bg-accent text-accent-foreground'"
-          >
-            <strong class="block">{{ message.title }}</strong>
-            {{ message.body }}
+  <div class="flex min-h-screen items-center justify-center bg-muted/30 px-4 py-10">
+    <div class="w-full max-w-sm">
+      <!-- Brand -->
+      <div class="mb-8 flex flex-col items-center gap-3">
+        <img src="/icon.png" alt="ACO" class="size-14 rounded-2xl shadow-sm" />
+        <div class="text-center">
+          <p class="text-2xl font-bold tracking-[0.15em] text-primary">ACO</p>
+          <p class="mt-0.5 text-sm text-muted-foreground">
+            {{ mode === 'login' ? 'Sign in to your account' : mode === 'signup' ? 'Create your account' : 'Reset your password' }}
           </p>
-          <div v-if="mode === 'signup'" class="grid gap-2">
-            <Label for="name">Name</Label>
-            <Input id="name" v-model="name" autocomplete="name" placeholder="Your name" :disabled="busy" />
-          </div>
-          <div class="grid gap-2">
-            <Label for="email">Email</Label>
-            <Input id="email" v-model="email" type="email" autocomplete="email" placeholder="Email" :disabled="busy" />
-          </div>
-          <div v-if="mode !== 'forgot'" class="grid gap-2">
-            <Label for="password">Password</Label>
-            <Input
-              id="password"
-              v-model="password"
-              type="password"
-              :autocomplete="mode === 'signup' ? 'new-password' : 'current-password'"
-              placeholder="Password"
-              :disabled="busy"
-            />
-          </div>
-          <Button v-if="mode === 'login'" variant="link" class="h-auto justify-start px-0" type="button" @click="mode = 'forgot'">
-            Forgot password?
-          </Button>
-          <Button type="submit" :disabled="busy">
-            {{ busy ? 'Working...' : mode === 'login' ? 'Login' : mode === 'signup' ? 'Sign up' : 'Send reset link' }}
-          </Button>
-          <Button
-            variant="ghost"
-            type="button"
-            :disabled="busy"
-            @click="mode = mode === 'login' ? 'signup' : 'login'"
-          >
-            {{ mode === 'login' ? 'Need an account? Sign up' : mode === 'signup' ? 'Already have an account? Login' : 'Back to login' }}
-          </Button>
-        </form>
-      </CardContent>
-    </Card>
+        </div>
+      </div>
+
+      <Card class="shadow-sm">
+        <CardHeader class="pb-0 pt-5">
+          <CardTitle class="text-lg">
+            {{ mode === 'login' ? 'Welcome back' : mode === 'signup' ? 'Get started' : 'Forgot password?' }}
+          </CardTitle>
+        </CardHeader>
+        <CardContent class="pt-4">
+          <form class="grid gap-4" @submit.prevent="submit">
+            <!-- Alert message -->
+            <div
+              v-if="message"
+              class="flex gap-3 rounded-lg border px-3 py-3 text-sm"
+              :class="message.tone === 'error'
+                ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'"
+            >
+              <component :is="message.tone === 'error' ? AlertCircle : Info" class="mt-0.5 size-4 shrink-0" />
+              <div>
+                <p class="font-semibold">{{ message.title }}</p>
+                <p class="mt-0.5 text-xs opacity-90">{{ message.body }}</p>
+              </div>
+            </div>
+
+            <!-- Name (signup only) -->
+            <div v-if="mode === 'signup'" class="grid gap-1.5">
+              <Label for="name">Full name</Label>
+              <Input id="name" v-model="name" autocomplete="name" placeholder="Your name" :disabled="busy" class="h-10" />
+            </div>
+
+            <!-- Email -->
+            <div class="grid gap-1.5">
+              <Label for="email">Email</Label>
+              <Input id="email" v-model="email" type="email" autocomplete="email" placeholder="you@example.com" :disabled="busy" class="h-10" />
+            </div>
+
+            <!-- Password -->
+            <div v-if="mode !== 'forgot'" class="grid gap-1.5">
+              <div class="flex items-center justify-between">
+                <Label for="password">Password</Label>
+                <button
+                  v-if="mode === 'login'"
+                  type="button"
+                  class="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                  :disabled="busy"
+                  @click="mode = 'forgot'"
+                >
+                  Forgot password?
+                </button>
+              </div>
+              <Input
+                id="password"
+                v-model="password"
+                type="password"
+                :autocomplete="mode === 'signup' ? 'new-password' : 'current-password'"
+                placeholder="••••••••"
+                :disabled="busy"
+                class="h-10"
+              />
+            </div>
+
+            <!-- Submit -->
+            <Button type="submit" class="mt-1 h-11 text-base" :disabled="busy">
+              {{ busy ? 'Please wait...' : mode === 'login' ? 'Sign in' : mode === 'signup' ? 'Create account' : 'Send reset link' }}
+            </Button>
+
+            <!-- Mode switch -->
+            <div class="text-center text-sm text-muted-foreground">
+              <template v-if="mode === 'login'">
+                Don't have an account?
+                <button type="button" class="font-medium text-foreground underline-offset-2 hover:underline" :disabled="busy" @click="switchMode">
+                  Sign up
+                </button>
+              </template>
+              <template v-else-if="mode === 'signup'">
+                Already have an account?
+                <button type="button" class="font-medium text-foreground underline-offset-2 hover:underline" :disabled="busy" @click="switchMode">
+                  Sign in
+                </button>
+              </template>
+              <template v-else>
+                <button type="button" class="font-medium text-foreground underline-offset-2 hover:underline" :disabled="busy" @click="switchMode">
+                  Back to sign in
+                </button>
+              </template>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
   </div>
 </template>

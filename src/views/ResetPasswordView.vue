@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { AlertCircle, CheckCircle } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { authReady, errorText, notice, recoveryActive, session, updatePassword } from '@/lib/auth'
@@ -34,11 +35,7 @@ async function handleUpdate() {
     return
   }
   if (password.value !== confirm.value) {
-    localNotice.value = {
-      title: 'Passwords do not match',
-      body: 'Type the same password in both fields.',
-      tone: 'error',
-    }
+    localNotice.value = { title: 'Passwords do not match', body: 'Type the same password in both fields.', tone: 'error' }
     return
   }
   saving.value = true
@@ -65,41 +62,68 @@ async function handleUpdate() {
 </script>
 
 <template>
-  <div class="flex min-h-screen items-center justify-center bg-background px-4 py-10">
-    <Card class="w-full max-w-md">
-      <CardHeader>
-        <p class="text-sm font-semibold tracking-[0.18em] text-primary">ACO</p>
-        <CardTitle>Choose a new password</CardTitle>
-        <CardDescription>Enter a new password for your account.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <p v-if="!authReady" class="text-sm text-muted-foreground">Checking your reset link...</p>
-        <div v-else-if="!canUpdate" class="grid gap-4">
-          <p class="text-sm text-muted-foreground">
-            {{ linkError || 'This reset link is missing or expired. Request a new one from the sign-in screen.' }}
-          </p>
-          <Button type="button" @click="router.replace('/login')">Back to sign in</Button>
+  <div class="flex min-h-screen items-center justify-center bg-muted/30 px-4 py-10">
+    <div class="w-full max-w-sm">
+      <!-- Brand -->
+      <div class="mb-8 flex flex-col items-center gap-3">
+        <img src="/icon.png" alt="ACO" class="size-14 rounded-2xl shadow-sm" />
+        <div class="text-center">
+          <p class="text-2xl font-bold tracking-[0.15em] text-primary">ACO</p>
+          <p class="mt-0.5 text-sm text-muted-foreground">Set a new password for your account</p>
         </div>
-        <form v-else class="grid gap-4" @submit.prevent="handleUpdate">
-          <p
-            v-if="localNotice"
-            class="rounded-lg px-3 py-2 text-sm"
-            :class="localNotice.tone === 'error' ? 'bg-destructive/10 text-destructive' : 'bg-accent'"
-          >
-            <strong class="block">{{ localNotice.title }}</strong>
-            {{ localNotice.body }}
-          </p>
-          <div class="grid gap-2">
-            <Label for="password">New password</Label>
-            <Input id="password" v-model="password" type="password" autocomplete="new-password" :disabled="saving" />
+      </div>
+
+      <Card class="shadow-sm">
+        <CardHeader class="pb-0 pt-5">
+          <CardTitle class="text-lg">Choose a new password</CardTitle>
+        </CardHeader>
+        <CardContent class="pt-4">
+          <!-- Loading -->
+          <p v-if="!authReady" class="py-4 text-center text-sm text-muted-foreground">Verifying your reset link...</p>
+
+          <!-- Invalid / expired link -->
+          <div v-else-if="!canUpdate" class="grid gap-4">
+            <div class="flex gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-3 text-sm text-destructive">
+              <AlertCircle class="mt-0.5 size-4 shrink-0" />
+              <div>
+                <p class="font-semibold">Link expired or invalid</p>
+                <p class="mt-0.5 text-xs opacity-90">{{ linkError || 'This reset link is missing or has expired. Request a new one.' }}</p>
+              </div>
+            </div>
+            <Button class="h-11" @click="router.replace('/login')">Back to sign in</Button>
           </div>
-          <div class="grid gap-2">
-            <Label for="confirm">Confirm password</Label>
-            <Input id="confirm" v-model="confirm" type="password" autocomplete="new-password" :disabled="saving" />
-          </div>
-          <Button type="submit" :disabled="saving">{{ saving ? 'Saving...' : 'Update password' }}</Button>
-        </form>
-      </CardContent>
-    </Card>
+
+          <!-- Update form -->
+          <form v-else class="grid gap-4" @submit.prevent="handleUpdate">
+            <!-- Alert -->
+            <div
+              v-if="localNotice"
+              class="flex gap-3 rounded-lg border px-3 py-3 text-sm"
+              :class="localNotice.tone === 'error'
+                ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'"
+            >
+              <component :is="localNotice.tone === 'error' ? AlertCircle : CheckCircle" class="mt-0.5 size-4 shrink-0" />
+              <div>
+                <p class="font-semibold">{{ localNotice.title }}</p>
+                <p class="mt-0.5 text-xs opacity-90">{{ localNotice.body }}</p>
+              </div>
+            </div>
+
+            <div class="grid gap-1.5">
+              <Label for="password">New password</Label>
+              <Input id="password" v-model="password" type="password" autocomplete="new-password" placeholder="••••••••" :disabled="saving" class="h-10" />
+            </div>
+            <div class="grid gap-1.5">
+              <Label for="confirm">Confirm password</Label>
+              <Input id="confirm" v-model="confirm" type="password" autocomplete="new-password" placeholder="••••••••" :disabled="saving" class="h-10" />
+            </div>
+            <Button type="submit" class="h-11 text-base" :disabled="saving">
+              {{ saving ? 'Updating...' : 'Update password' }}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
   </div>
 </template>

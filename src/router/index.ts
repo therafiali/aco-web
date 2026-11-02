@@ -2,6 +2,7 @@ import { watch } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import { authReady, session } from '@/lib/auth'
 import AppShell from '@/layouts/AppShell.vue'
+import AssistantView from '@/views/AssistantView.vue'
 import ChartsView from '@/views/ChartsView.vue'
 import GoalsView from '@/views/GoalsView.vue'
 import HomeView from '@/views/HomeView.vue'
@@ -24,6 +25,7 @@ const router = createRouter({
         { path: 'charts', name: 'charts', component: ChartsView },
         { path: 'reports', name: 'reports', component: ReportsView },
         { path: 'profile', name: 'profile', component: ProfileView },
+        { path: 'assistant', name: 'assistant', component: AssistantView },
       ],
     },
   ],

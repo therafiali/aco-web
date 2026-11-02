@@ -5,7 +5,7 @@ import {
   startOfMonth,
   subMonths,
 } from 'date-fns'
-import { CURRENCIES, DEFAULT_CATEGORIES, type PaidWith, type Transaction } from '@/lib/types'
+import { CURRENCIES, DEFAULT_CATEGORIES, expenseTagLabel, type PaidWith, type Transaction } from '@/lib/types'
 
 export const CATEGORY_ALIASES: Record<string, string> = {
   Dept: 'Debt',
@@ -89,7 +89,8 @@ export function matchesSearch(tx: Transaction, query: string) {
   const q = query.trim().toLowerCase()
   if (!q) return true
   const paid = tx.type === 'expense' ? resolvePaidWith(tx) : ''
-  const hay = [tx.note, tx.category, normalizeCategory(tx.category), tx.type, tx.amount.toString(), paid]
+  const tag = expenseTagLabel(tx.tag)
+  const hay = [tx.note, tx.category, normalizeCategory(tx.category), tx.type, tx.amount.toString(), paid, tag, tx.tag]
     .filter(Boolean)
     .join(' ')
     .toLowerCase()

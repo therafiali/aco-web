@@ -1,12 +1,19 @@
 <script setup lang="ts">
 import { addMonths, format, isToday, isYesterday, parseISO, startOfMonth, subMonths } from 'date-fns'
-import { ChevronLeft, ChevronRight, Pencil, Plus, Trash2 } from '@lucide/vue'
+import { Banknote, ChevronLeft, ChevronRight, Pencil, Plus, Smartphone, Trash2, TrendingDown, TrendingUp, Wallet } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { toast } from 'vue-sonner'
 import BalanceCheckDialog from '@/components/BalanceCheckDialog.vue'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import TransactionDialog from '@/components/TransactionDialog.vue'
 import { Badge } from '@/components/ui/badge'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -20,15 +27,18 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import {
+  forgetPaidWith,
   isCarrySkipped,
   lastCheckPromptMonth,
   reconciliationFor,
   setLastCheckPromptMonth,
   skipCarry,
 } from '@/lib/device-options'
-import { financeLoading, profile, removeTransactionRecord, saveTransactionRecord, transactions } from '@/lib/finance'
+import { deleteTransaction } from '@/lib/api'
+import { financeLoading, plannedExpenses, profile, removePlannedExpenseRecord, saveTransactionRecord, transactions } from '@/lib/finance'
 import { dayKey, formatMoney, inMonth, matchesSearch, resolvePaidWith, summarize } from '@/lib/money'
-import type { PaidWith, Transaction } from '@/lib/types'
+import { plannedForView, type PlannedExpense } from '@/lib/planned'
+import { expenseTagLabel, type PaidWith, type Transaction } from '@/lib/types'
 
 const current = ref(startOfMonth(new Date()))
 const search = ref('')
@@ -37,6 +47,11 @@ const fromDate = ref('')
 const toDate = ref('')
 const dialogOpen = ref(false)
 const editing = ref<Transaction | null>(null)
+const editingPlanned = ref<PlannedExpense | null>(null)
+const upcomingForm = ref(false)
+const comingOpen = ref(false)
+const recording = ref<PlannedExpense | null>(null)
+const recordOpen = ref(false)
 const checkOpen = ref(false)
 const checkMonth = ref(startOfMonth(new Date()))
 const promptedCheck = ref(false)
@@ -114,24 +129,96 @@ const defaultDate = computed(() => {
   return format(current.value, 'yyyy-MM-dd')
 })
 
+const upcoming = computed(() => plannedForView(plannedExpenses.value))
+const upcomingTotal = computed(() => upcoming.value.reduce((sum, item) => sum + item.amount, 0))
+
 function openNew() {
   editing.value = null
+  editingPlanned.value = null
+  upcomingForm.value = false
   dialogOpen.value = true
 }
 
 function openEdit(tx: Transaction) {
+  editingPlanned.value = null
+  upcomingForm.value = false
   editing.value = tx
   dialogOpen.value = true
 }
 
-async function remove(tx: Transaction) {
-  if (!window.confirm('Delete this transaction?')) return
+function openPlanned(item: PlannedExpense) {
+  editing.value = null
+  upcomingForm.value = true
+  editingPlanned.value = item
+  dialogOpen.value = true
+}
+
+function openComingUp() {
+  editing.value = null
+  editingPlanned.value = null
+  upcomingForm.value = true
+  dialogOpen.value = true
+}
+
+function askRecord(item: PlannedExpense) {
+  recording.value = item
+  recordOpen.value = true
+}
+
+async function confirmRecord() {
+  const item = recording.value
+  recording.value = null
+  if (!item) return
   try {
-    await removeTransactionRecord(tx.id)
-    toast.success('Transaction deleted.')
+    await saveTransactionRecord({
+      amount: item.amount,
+      type: 'expense',
+      category: item.category,
+      note: item.note,
+      date: new Date().toISOString(),
+      paidWith: 'cash',
+    })
+    await removePlannedExpenseRecord(item.id)
+    toast.success('Expense recorded.')
   } catch (error) {
-    toast.error(error instanceof Error ? error.message : 'Could not delete it.')
+    toast.error(error instanceof Error ? error.message : 'Could not record this expense.')
   }
+}
+
+function remove(tx: Transaction) {
+  const backup = tx
+  transactions.value = transactions.value.filter((t) => t.id !== backup.id)
+
+  let resolved = false
+  const UNDO_MS = 5000
+  const timer = setTimeout(async () => {
+    if (resolved) return
+    resolved = true
+    try {
+        await deleteTransaction(backup.id)
+        forgetPaidWith(backup.id)
+      } catch {
+      transactions.value = [backup, ...transactions.value].sort(
+        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+      )
+      toast.error('Could not complete the removal.')
+    }
+  }, UNDO_MS)
+
+  toast('Transaction removed', {
+    duration: UNDO_MS,
+    action: {
+      label: 'Undo',
+      onClick: () => {
+        if (resolved) return
+        resolved = true
+        clearTimeout(timer)
+        transactions.value = [backup, ...transactions.value].sort(
+          (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+        )
+      },
+    },
+  })
 }
 
 async function carryForward(target: Date, sourceLabel: string, amount: number) {
@@ -146,6 +233,12 @@ async function carryForward(target: Date, sourceLabel: string, amount: number) {
   } catch (error) {
     toast.error(error instanceof Error ? error.message : 'Could not carry the balance.')
   }
+}
+
+function detailLine(tx: Transaction) {
+  const paid = tx.type === 'expense' ? (resolvePaidWith(tx) === 'online' ? 'Online' : 'Cash') : 'Income'
+  const category = tx.category || (tx.type === 'income' ? 'Income' : 'Uncategorized')
+  return [paid, category, expenseTagLabel(tx.tag)].filter(Boolean).join(' · ')
 }
 
 function clearFilters() {
@@ -178,19 +271,21 @@ watch(financeLoading, (loading, wasLoading) => {
   <div class="space-y-6">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-2xl font-semibold">Home</h1>
-        <p class="text-sm text-muted-foreground">Income, expenses, and the month balance.</p>
+        <h1 class="text-2xl font-bold">Home</h1>
+        <p class="text-sm text-muted-foreground">Track your income, expenses, and monthly balance.</p>
       </div>
       <div class="flex items-center gap-2">
-        <Button variant="outline" size="icon" @click="current = subMonths(current, 1)">
-          <ChevronLeft />
-        </Button>
-        <p class="min-w-32 text-center text-sm font-medium">{{ format(current, 'MMMM yyyy') }}</p>
-        <Button variant="outline" size="icon" @click="current = addMonths(current, 1)">
-          <ChevronRight />
-        </Button>
-        <Button @click="openNew">
-          <Plus />
+        <div class="flex items-center rounded-lg border bg-muted/40">
+          <Button variant="ghost" size="icon" class="rounded-r-none" @click="current = subMonths(current, 1)">
+            <ChevronLeft />
+          </Button>
+          <p class="min-w-28 px-1 text-center text-sm font-medium">{{ format(current, 'MMMM yyyy') }}</p>
+          <Button variant="ghost" size="icon" class="rounded-l-none" @click="current = addMonths(current, 1)">
+            <ChevronRight />
+          </Button>
+        </div>
+        <Button class="h-9 gap-2 px-4" @click="openNew">
+          <Plus class="size-4" />
           Add
         </Button>
       </div>
@@ -198,100 +293,193 @@ watch(financeLoading, (loading, wasLoading) => {
 
     <Card v-if="!profile.name" class="print:hidden">
       <CardContent class="flex flex-wrap items-center justify-between gap-3 pt-6">
-        <p class="text-sm">Add your name and currency so amounts match the phone app.</p>
+        <p class="text-sm">Add your name and preferred currency to personalize your experience.</p>
         <Button as-child variant="outline"><RouterLink to="/profile">Open profile</RouterLink></Button>
       </CardContent>
     </Card>
 
-    <div v-if="financeLoading" class="grid gap-3 md:grid-cols-3">
-      <Skeleton v-for="item in 3" :key="item" class="h-24" />
+    <div v-if="financeLoading" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <Skeleton v-for="item in 5" :key="item" class="h-24" />
     </div>
     <div v-else class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-      <Card>
-        <CardHeader class="pb-2"><CardTitle class="text-sm text-muted-foreground">Income</CardTitle></CardHeader>
-        <CardContent class="text-2xl font-semibold text-emerald-700">{{ money(summary.totalIncome) }}</CardContent>
+      <!-- Income -->
+      <Card class="border-emerald-100 bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/40">
+        <CardHeader class="pb-1">
+          <CardTitle class="flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+            <TrendingUp class="size-3.5" /> Income
+          </CardTitle>
+        </CardHeader>
+        <CardContent class="text-xl font-bold text-emerald-700 dark:text-emerald-400">{{ money(summary.totalIncome) }}</CardContent>
       </Card>
-      <Card>
-        <CardHeader class="pb-2"><CardTitle class="text-sm text-muted-foreground">Expenses</CardTitle></CardHeader>
-        <CardContent class="text-2xl font-semibold text-destructive">{{ money(summary.totalExpenses) }}</CardContent>
+      <!-- Expenses -->
+      <Card class="border-red-100 bg-red-50 dark:border-red-900 dark:bg-red-950/40">
+        <CardHeader class="pb-1">
+          <CardTitle class="flex items-center gap-1.5 text-xs font-medium text-destructive">
+            <TrendingDown class="size-3.5" /> Expenses
+          </CardTitle>
+        </CardHeader>
+        <CardContent class="text-xl font-bold text-destructive">{{ money(summary.totalExpenses) }}</CardContent>
       </Card>
+      <!-- Cash -->
       <Card>
-        <CardHeader class="pb-2"><CardTitle class="text-sm text-muted-foreground">Cash</CardTitle></CardHeader>
-        <CardContent class="text-2xl font-semibold">{{ money(summary.cashExpenses) }}</CardContent>
+        <CardHeader class="pb-1">
+          <CardTitle class="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Banknote class="size-3.5" /> Cash
+          </CardTitle>
+        </CardHeader>
+        <CardContent class="text-xl font-bold">{{ money(summary.cashExpenses) }}</CardContent>
       </Card>
+      <!-- Online -->
       <Card>
-        <CardHeader class="pb-2"><CardTitle class="text-sm text-muted-foreground">Online</CardTitle></CardHeader>
-        <CardContent class="text-2xl font-semibold">{{ money(summary.onlineExpenses) }}</CardContent>
+        <CardHeader class="pb-1">
+          <CardTitle class="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Smartphone class="size-3.5" /> Online
+          </CardTitle>
+        </CardHeader>
+        <CardContent class="text-xl font-bold">{{ money(summary.onlineExpenses) }}</CardContent>
       </Card>
-      <Card>
-        <CardHeader class="pb-2"><CardTitle class="text-sm text-muted-foreground">Balance</CardTitle></CardHeader>
-        <CardContent class="text-2xl font-semibold" :class="summary.balance < 0 ? 'text-destructive' : ''">{{ money(summary.balance) }}</CardContent>
+      <!-- Balance -->
+      <Card
+        :class="summary.balance < 0
+          ? 'border-red-100 bg-red-50 dark:border-red-900 dark:bg-red-950/40'
+          : 'border-emerald-100 bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/40'"
+      >
+        <CardHeader class="pb-1">
+          <CardTitle
+            class="flex items-center gap-1.5 text-xs font-medium"
+            :class="summary.balance < 0 ? 'text-destructive' : 'text-emerald-700 dark:text-emerald-400'"
+          >
+            <Wallet class="size-3.5" /> Balance
+          </CardTitle>
+        </CardHeader>
+        <CardContent
+          class="text-xl font-bold"
+          :class="summary.balance < 0 ? 'text-destructive' : 'text-emerald-700 dark:text-emerald-400'"
+        >
+          {{ money(summary.balance) }}
+        </CardContent>
       </Card>
     </div>
 
-    <div class="flex flex-wrap items-center gap-2">
-      <p v-if="matched" class="text-sm text-muted-foreground">Matched {{ money(matched.actualBalance) }}</p>
-      <Button variant="outline" @click="openCheck(current)">Check balance</Button>
+    <!-- Balance reconciliation bar -->
+    <div class="flex flex-wrap items-center gap-3 print:hidden">
+      <p v-if="matched" class="text-sm font-medium text-muted-foreground">
+        ✓ Reconciled: {{ money(matched.actualBalance) }}
+      </p>
+      <Button variant="outline" class="h-9 gap-2" @click="openCheck(current)">Check balance</Button>
     </div>
 
-    <Card v-if="carry.show">
-      <CardContent class="flex flex-wrap items-center justify-between gap-3 pt-6">
-        <p class="text-sm">You had {{ money(carry.amount) }} left in {{ carry.label }}. Add it to this month?</p>
-        <div class="flex gap-2">
-          <Button variant="outline" @click="skipCarry(carry.targetKey)">Start fresh</Button>
-          <Button variant="outline" @click="carryForward(current, carry.label, carry.amount)">Carry forward</Button>
+    <!-- Carry forward from previous month -->
+    <div v-if="carry.show" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 dark:border-emerald-800 dark:bg-emerald-950/30">
+      <p class="text-sm font-medium text-emerald-800 dark:text-emerald-300">
+        You had <span class="font-bold">{{ money(carry.amount) }}</span> left in {{ carry.label }}. Carry it into this month?
+      </p>
+      <div class="flex gap-2">
+        <Button variant="outline" size="sm" @click="skipCarry(carry.targetKey)">Start fresh</Button>
+        <Button size="sm" @click="carryForward(current, carry.label, carry.amount)">Carry forward</Button>
+      </div>
+    </div>
+
+    <Button variant="outline" class="h-12 w-full justify-between px-4" @click="comingOpen = true">
+      <span class="font-semibold">Coming up</span>
+      <span class="flex items-center gap-2">
+        <span class="font-bold">{{ money(upcomingTotal) }}</span>
+        <ChevronRight class="size-4 text-muted-foreground" />
+      </span>
+    </Button>
+
+    <Dialog v-model:open="comingOpen">
+      <DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Coming up</DialogTitle>
+        </DialogHeader>
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <p class="text-2xl font-bold">{{ money(upcomingTotal) }}</p>
+            <p class="mt-1 text-sm text-muted-foreground">Stays off your balance.</p>
+          </div>
+          <Button variant="outline" size="sm" @click="openComingUp">Add</Button>
+        </div>
+        <p v-if="!upcoming.length" class="text-sm text-muted-foreground">Nothing here yet.</p>
+        <div v-else class="divide-y">
+          <div v-for="item in upcoming" :key="item.id" class="flex flex-wrap items-center gap-3 py-3">
+            <button type="button" class="min-w-0 flex-1 text-left" @click="openPlanned(item)">
+              <p class="truncate font-medium">{{ item.note || item.category }}</p>
+              <p v-if="item.note && item.category" class="text-xs text-muted-foreground">{{ item.category }}</p>
+            </button>
+            <p class="font-semibold text-amber-700 dark:text-amber-300">{{ money(item.amount) }}</p>
+            <Button size="sm" variant="outline" @click="askRecord(item)">Record expense</Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+
+    <!-- Carry forward to next month -->
+    <div v-if="carryNext.show" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 dark:border-emerald-800 dark:bg-emerald-950/30">
+      <p class="text-sm font-medium text-emerald-800 dark:text-emerald-300">
+        Move <span class="font-bold">{{ money(carryNext.amount) }}</span> to {{ format(carryNext.target, 'MMMM yyyy') }}?
+      </p>
+      <div class="flex gap-2">
+        <Button variant="outline" size="sm" @click="skipCarry(carryNext.targetKey)">No thanks</Button>
+        <Button size="sm" @click="carryForward(carryNext.target, carryNext.label, carryNext.amount)">Carry forward</Button>
+      </div>
+    </div>
+
+    <Card class="print:hidden">
+      <CardContent class="pt-4 pb-4">
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="flex items-center gap-1 rounded-lg border bg-muted/40 p-1">
+            <Button size="sm" :variant="paidFilter === 'all' ? 'default' : 'ghost'" class="h-7" @click="paidFilter = 'all'">All</Button>
+            <Button size="sm" :variant="paidFilter === 'cash' ? 'default' : 'ghost'" class="h-7" @click="paidFilter = 'cash'">Cash</Button>
+            <Button size="sm" :variant="paidFilter === 'online' ? 'default' : 'ghost'" class="h-7" @click="paidFilter = 'online'">Online</Button>
+          </div>
+          <Input v-model="fromDate" class="w-36" type="date" aria-label="From date" />
+          <Input v-model="toDate" class="w-36" type="date" aria-label="To date" />
+          <div class="ml-auto flex items-center gap-2">
+            <Button v-if="filtersOn" size="sm" variant="ghost" @click="clearFilters">Clear filters</Button>
+          </div>
+        </div>
+        <div class="mt-3">
+          <Input v-model="search" placeholder="Search notes, categories, amounts..." />
         </div>
       </CardContent>
     </Card>
-
-    <Card v-if="carryNext.show">
-      <CardContent class="flex flex-wrap items-center justify-between gap-3 pt-6">
-        <p class="text-sm">Move {{ money(carryNext.amount) }} to {{ format(carryNext.target, 'MMMM yyyy') }}?</p>
-        <div class="flex gap-2">
-          <Button variant="outline" @click="skipCarry(carryNext.targetKey)">No thanks</Button>
-          <Button variant="outline" @click="carryForward(carryNext.target, carryNext.label, carryNext.amount)">Carry forward</Button>
-        </div>
-      </CardContent>
-    </Card>
-
-    <div class="flex flex-wrap items-center gap-2">
-      <Button size="sm" :variant="paidFilter === 'all' ? 'default' : 'outline'" @click="paidFilter = 'all'">All</Button>
-      <Button size="sm" :variant="paidFilter === 'cash' ? 'default' : 'outline'" @click="paidFilter = 'cash'">Cash</Button>
-      <Button size="sm" :variant="paidFilter === 'online' ? 'default' : 'outline'" @click="paidFilter = 'online'">Online</Button>
-      <Input v-model="fromDate" class="w-40" type="date" aria-label="From date" />
-      <Input v-model="toDate" class="w-40" type="date" aria-label="To date" />
-      <Button v-if="filtersOn" size="sm" variant="ghost" @click="clearFilters">Clear</Button>
-    </div>
-
-    <Input v-model="search" placeholder="Search notes, categories, amounts, or cash / online" />
 
     <Card>
       <CardContent class="pt-6">
         <p v-if="!monthRows.length" class="text-sm text-muted-foreground">No transactions for this month.</p>
-        <div v-for="[day, items] in groups" :key="day" class="mb-6 last:mb-0">
-          <p class="mb-2 text-sm font-medium">{{ dayLabel(day) }}</p>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Details</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead class="text-right">Amount</TableHead>
-                <TableHead class="w-24"></TableHead>
+        <Table v-else>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Details</TableHead>
+              <TableHead>Type</TableHead>
+              <TableHead class="text-right">Amount</TableHead>
+              <TableHead class="w-20"></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <template v-for="[day, items] in groups" :key="day">
+              <!-- Day group header row -->
+              <TableRow class="hover:bg-transparent">
+                <TableCell colspan="4" class="bg-muted/40 py-1.5 pl-4 text-xs font-semibold text-muted-foreground">
+                  {{ dayLabel(day) }}
+                </TableCell>
               </TableRow>
-            </TableHeader>
-            <TableBody>
+              <!-- Transaction rows -->
               <TableRow v-for="tx in items" :key="tx.id">
                 <TableCell>
                   <p class="font-medium">{{ tx.note || tx.category || 'Untitled' }}</p>
                   <p class="text-xs text-muted-foreground">
-                    {{ tx.type === 'expense' ? (resolvePaidWith(tx) === 'online' ? 'Online' : 'Cash') : 'Income' }}
-                    · {{ tx.category || (tx.type === 'income' ? 'Income' : 'Uncategorized') }}
+                    {{ detailLine(tx) }}
                   </p>
                 </TableCell>
                 <TableCell>
                   <Badge :variant="tx.type === 'income' ? 'secondary' : 'outline'">{{ tx.type }}</Badge>
                 </TableCell>
-                <TableCell class="text-right font-medium" :class="tx.type === 'income' ? 'text-emerald-700' : ''">
+                <TableCell
+                  class="text-right font-semibold"
+                  :class="tx.type === 'income' ? 'text-emerald-700 dark:text-emerald-400' : ''"
+                >
                   {{ tx.type === 'income' ? '+' : '-' }}{{ money(tx.amount) }}
                 </TableCell>
                 <TableCell>
@@ -301,13 +489,27 @@ watch(financeLoading, (loading, wasLoading) => {
                   </div>
                 </TableCell>
               </TableRow>
-            </TableBody>
-          </Table>
-        </div>
+            </template>
+          </TableBody>
+        </Table>
       </CardContent>
     </Card>
 
-    <TransactionDialog v-model:open="dialogOpen" :transaction="editing" :default-date="defaultDate" />
+    <TransactionDialog
+      v-model:open="dialogOpen"
+      :transaction="editing"
+      :planned="editingPlanned"
+      :upcoming-only="upcomingForm"
+      :default-date="defaultDate"
+    />
+    <ConfirmDialog
+      v-model:open="recordOpen"
+      title="Record expense?"
+      description="This amount will count in your balance."
+      confirm-label="Record expense"
+      variant="default"
+      @confirm="confirmRecord"
+    />
     <BalanceCheckDialog v-model:open="checkOpen" :month="checkMonth" />
   </div>
 </template>

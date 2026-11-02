@@ -11,25 +11,36 @@ import {
   saveGoalProgress,
   saveProfile,
   saveReminder,
+  expenseTagColumnAvailable,
   upsertTransaction,
 } from '@/lib/api'
+export { deleteTransaction }
 import { hasPeriodRolled, textId } from '@/lib/goals'
 import {
   fireAtFromDateKey,
   PETROL_REFUEL_REMINDER_ID,
   PETROL_REFUEL_TIME,
 } from '@/lib/fuel'
-import { applyPaidWithOverlay, forgetPaidWith, rememberPaidWith } from '@/lib/device-options'
+import {
+  applyExpenseTagOverlay,
+  applyPaidWithOverlay,
+  forgetExpenseTag,
+  forgetPaidWith,
+  rememberExpenseTag,
+  rememberPaidWith,
+} from '@/lib/device-options'
+import { isPlannedReminderId, plannedFromReminder, plannedToReminder, type PlannedExpense } from '@/lib/planned'
 import { clampIntervalDays, clampMonthDay } from '@/lib/schedule'
-import type {
-  ExpensePrompt,
-  Goal,
-  GoalPeriod,
-  GoalReminderSlot,
-  Reminder,
-  ReminderKind,
-  Transaction,
-  UserProfile,
+import {
+  normalizeExpenseTag,
+  type ExpensePrompt,
+  type Goal,
+  type GoalPeriod,
+  type GoalReminderSlot,
+  type Reminder,
+  type ReminderKind,
+  type Transaction,
+  type UserProfile,
 } from '@/lib/types'
 
 const PROMPT_KEY = 'aco-web-expense-prompts'
@@ -38,6 +49,7 @@ export const transactions = ref<Transaction[]>([])
 export const goals = ref<Goal[]>([])
 export const goalProgress = ref<import('@/lib/types').GoalProgressEntry[]>([])
 export const reminders = ref<Reminder[]>([])
+export const plannedExpenses = ref<PlannedExpense[]>([])
 export const prompts = ref<ExpensePrompt[]>([])
 export const profile = ref<UserProfile>({ name: '', currency: 'USD' })
 export const financeLoading = ref(false)
@@ -72,9 +84,16 @@ export async function refreshFinance() {
       fetchReminders(),
     ])
     profile.value = nextProfile
-    transactions.value = applyPaidWithOverlay(nextTransactions)
+    transactions.value = applyPaidWithOverlay(
+      applyExpenseTagOverlay(nextTransactions, !expenseTagColumnAvailable()),
+    )
     goalProgress.value = nextProgress
-    reminders.value = nextReminders.filter((item) => item.isActive)
+    const activeReminders = nextReminders.filter((item) => item.isActive)
+    reminders.value = activeReminders.filter((item) => !isPlannedReminderId(item.id))
+    plannedExpenses.value = activeReminders
+      .map((item) => plannedFromReminder(item))
+      .filter((item): item is PlannedExpense => item !== null)
+      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
     const now = new Date()
     const rolled = nextGoals.filter((goal) => goal.isActive && hasPeriodRolled(goal.periodAnchor, goal.period, now))
     for (const goal of rolled) {
@@ -111,6 +130,7 @@ export async function saveTransactionRecord(input: {
   note?: string
   date: string
   paidWith?: Transaction['paidWith']
+  tag?: Transaction['tag']
 }) {
   const tx: Transaction = {
     id: input.id ?? crypto.randomUUID(),
@@ -120,8 +140,10 @@ export async function saveTransactionRecord(input: {
     note: input.note?.trim() || undefined,
     date: input.date,
     paidWith: input.type === 'expense' ? (input.paidWith === 'online' ? 'online' : 'cash') : undefined,
+    tag: input.type === 'expense' ? normalizeExpenseTag(input.tag) : undefined,
   }
   rememberPaidWith(tx.id, tx.paidWith)
+  rememberExpenseTag(tx.id, tx.tag)
   await upsertTransaction(tx)
   const index = transactions.value.findIndex((item) => item.id === tx.id)
   if (index >= 0) transactions.value[index] = tx
@@ -131,6 +153,7 @@ export async function saveTransactionRecord(input: {
 export async function removeTransactionRecord(id: string) {
   await deleteTransaction(id)
   forgetPaidWith(id)
+  forgetExpenseTag(id)
   transactions.value = transactions.value.filter((item) => item.id !== id)
 }
 
@@ -200,6 +223,12 @@ export async function archiveGoalRecord(goalId: string) {
   goals.value = goals.value.filter((item) => item.id !== goalId)
 }
 
+/** Commits a goal archive to the remote store only. Use when already removed from UI. */
+export async function commitGoalArchive(goal: Goal) {
+  const next = { ...goal, isActive: false, updatedAt: new Date().toISOString() }
+  await saveGoal(next)
+}
+
 export function goalSummary(goalId: string) {
   const now = new Date()
   const monthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-`
@@ -221,6 +250,7 @@ export async function saveReminderRecord(input: {
   fireAt?: string
   monthDay?: number
   intervalDays?: number
+  fireDates?: string[]
   enabled: boolean
 }) {
   const now = new Date().toISOString()
@@ -236,6 +266,7 @@ export async function saveReminderRecord(input: {
     intervalDays: input.kind === 'interval' ? clampIntervalDays(input.intervalDays) : undefined,
     intervalStartAt: input.kind === 'interval' ? (existing?.intervalStartAt ?? now) : undefined,
     lastCompletedAt: input.kind === 'interval' ? existing?.lastCompletedAt : undefined,
+    fireDates: input.kind === 'multi' ? (input.fireDates ?? []) : undefined,
     enabled: input.enabled,
     isActive: true,
     createdAt: existing?.createdAt ?? now,
@@ -261,6 +292,40 @@ export async function savePetrolRefuelReminder(dateKey: string) {
   })
 }
 
+export async function savePlannedExpenseRecord(input: {
+  id?: string
+  amount: number
+  date: string
+  note?: string
+  category?: string
+}) {
+  const now = new Date().toISOString()
+  const existing = input.id ? plannedExpenses.value.find((item) => item.id === input.id) : undefined
+  const item: PlannedExpense = {
+    id: existing?.id ?? input.id ?? textId('planned'),
+    amount: input.amount,
+    date: input.date,
+    note: input.note?.trim() || undefined,
+    category: input.category?.trim() || undefined,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  }
+  if (!isPlannedReminderId(item.id)) item.id = textId('planned')
+  await saveReminder(plannedToReminder(item, true))
+  const next = plannedExpenses.value.filter((row) => row.id !== item.id)
+  plannedExpenses.value = [...next, item].sort(
+    (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime(),
+  )
+}
+
+export async function removePlannedExpenseRecord(id: string) {
+  const existing = plannedExpenses.value.find((item) => item.id === id)
+  if (!existing) return
+  const next = { ...existing, updatedAt: new Date().toISOString() }
+  await saveReminder(plannedToReminder(next, false))
+  plannedExpenses.value = plannedExpenses.value.filter((item) => item.id !== id)
+}
+
 export async function completeReminderRecord(id: string) {
   const existing = reminders.value.find((item) => item.id === id)
   if (!existing || existing.kind !== 'interval') return
@@ -276,6 +341,12 @@ export async function archiveReminderRecord(id: string) {
   const next = { ...existing, isActive: false, updatedAt: new Date().toISOString() }
   await saveReminder(next)
   reminders.value = reminders.value.filter((item) => item.id !== id)
+}
+
+/** Commits a reminder archive to the remote store only. Use when already removed from UI. */
+export async function commitReminderArchive(reminder: import('@/lib/types').Reminder) {
+  const next = { ...reminder, isActive: false, updatedAt: new Date().toISOString() }
+  await saveReminder(next)
 }
 
 export async function updateProfileRecord(next: UserProfile) {
@@ -312,5 +383,12 @@ export function archivePromptRecord(id: string) {
   prompts.value = prompts.value.map((item) =>
     item.id === id ? { ...item, isActive: false, updatedAt: new Date().toISOString() } : item,
   )
+  persistPrompts()
+}
+
+/** Commits a prompt archive locally only. Use when already removed from UI. */
+export function commitPromptArchive(prompt: import('@/lib/types').ExpensePrompt) {
+  const next = { ...prompt, isActive: false, updatedAt: new Date().toISOString() }
+  prompts.value = prompts.value.map((item) => (item.id === next.id ? next : item))
   persistPrompts()
 }

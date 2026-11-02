@@ -13,9 +13,10 @@ import {
   Wallet,
   Wrench,
 } from '@lucide/vue'
-import { format, isSameDay, parseISO, subDays } from 'date-fns'
+import { addDays, format, isSameDay, parseISO, subDays } from 'date-fns'
 import { computed, nextTick, ref, watch, type Component } from 'vue'
 import { toast } from 'vue-sonner'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DayCalendar from '@/components/DayCalendar.vue'
 import { Button } from '@/components/ui/button'
 import {
@@ -29,11 +30,14 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { customCategories, rememberCategory } from '@/lib/device-options'
 import {
+  removePlannedExpenseRecord,
   removeTransactionRecord,
   savePetrolRefuelReminder,
+  savePlannedExpenseRecord,
   saveTransactionRecord,
   transactions,
 } from '@/lib/finance'
+import type { PlannedExpense } from '@/lib/planned'
 import {
   dateFromKey,
   formatDateKey,
@@ -43,10 +47,18 @@ import {
   toDateKey,
 } from '@/lib/fuel'
 import { recentNoteSuggestions, resolvePaidWith } from '@/lib/money'
-import { DEFAULT_CATEGORIES, type PaidWith, type Transaction } from '@/lib/types'
+import { DEFAULT_CATEGORIES, EXPENSE_TAGS, normalizeExpenseTag, type ExpenseTag, type PaidWith, type Transaction } from '@/lib/types'
+
+type EntryKind = 'expense' | 'income' | 'later'
 
 const open = defineModel<boolean>('open', { required: true })
-const props = defineProps<{ transaction: Transaction | null; defaultDate: string }>()
+const props = defineProps<{
+  transaction: Transaction | null
+  planned?: PlannedExpense | null
+  defaultDate: string
+  initialKind?: EntryKind
+  upcomingOnly?: boolean
+}>()
 
 const CATEGORY_ICONS: Record<string, Component> = {
   Petrol: Fuel,
@@ -59,15 +71,17 @@ const CATEGORY_ICONS: Record<string, Component> = {
 }
 const CUSTOM_COLOR = '#8B5CF6'
 
-const type = ref<Transaction['type']>('expense')
+const type = ref<EntryKind>('expense')
 const category = ref('')
 const paidWith = ref<PaidWith>('cash')
+const expenseTag = ref<ExpenseTag | undefined>()
 const note = ref('')
 const amount = ref('')
 const txDate = ref(new Date())
 const today = ref(new Date())
 const saving = ref(false)
 const saveAction = ref<'exit' | 'add' | null>(null)
+const deleteOpen = ref(false)
 const addingCategory = ref(false)
 const newCategory = ref('')
 const refuelDate = ref('')
@@ -103,12 +117,17 @@ const categories = computed(() => {
 })
 
 const suggestions = computed(() =>
-  recentNoteSuggestions(transactions.value, type.value, category.value, note.value),
+  recentNoteSuggestions(
+    transactions.value,
+    type.value === 'income' ? 'income' : 'expense',
+    category.value,
+    note.value,
+  ),
 )
 
 const showSuggestions = computed(() => {
   const categoryHistory =
-    type.value === 'expense' && !!category.value.trim() && note.value.trim().length === 0
+    type.value !== 'income' && !!category.value.trim() && note.value.trim().length === 0
   return (noteFocused.value || categoryHistory) && suggestions.value.length > 0
 })
 
@@ -120,17 +139,31 @@ const petrolHint = computed(() => {
 const canSave = computed(() => {
   const parsed = Number(amount.value)
   if (!parsed || Number.isNaN(parsed) || parsed <= 0) return false
-  if (type.value === 'expense' && !category.value.trim()) return false
+  if (type.value !== 'income' && !category.value.trim()) return false
   return true
 })
 
 const quickDates = computed(() => {
   const now = today.value
+  if (type.value === 'later') {
+    return [
+      { label: 'Today', date: now },
+      { label: 'Tomorrow', date: addDays(now, 1) },
+      { label: format(addDays(now, 7), 'd MMM'), date: addDays(now, 7) },
+    ]
+  }
   return [
     { label: format(subDays(now, 2), 'd - MMM'), date: subDays(now, 2) },
     { label: 'Today', date: now },
     { label: 'Yesterday', date: subDays(now, 1) },
   ]
+})
+
+const dialogTitle = computed(() => {
+  if (type.value === 'later' && props.planned) return 'Edit item'
+  if (props.transaction) return 'Edit transaction'
+  if (type.value === 'later') return 'Add item'
+  return 'Add transaction'
 })
 
 const refuelSelected = computed(() => dateFromKey(refuelDate.value) ?? txDate.value)
@@ -216,14 +249,34 @@ function formatSuggestionAmount(value: number) {
 }
 
 watch(
-  () => [open.value, props.transaction, props.defaultDate] as const,
+  () => [open.value, props.transaction, props.planned, props.defaultDate, props.initialKind, props.upcomingOnly] as const,
   () => {
     if (!open.value) return
+    const upcoming = props.planned
+    if (upcoming || props.upcomingOnly) {
+      today.value = new Date()
+      type.value = 'later'
+      category.value = upcoming ? knownCategory(upcoming.category ?? '') : ''
+      paidWith.value = 'cash'
+      expenseTag.value = undefined
+      note.value = upcoming?.note ?? ''
+      amount.value = upcoming ? String(upcoming.amount) : ''
+      txDate.value = new Date()
+      addingCategory.value = false
+      newCategory.value = ''
+      noteFocused.value = false
+      showDatePicker.value = false
+      showRefuelPicker.value = false
+      refuelTouched.value = false
+      refuelDate.value = ''
+      return
+    }
     const current = props.transaction
     today.value = new Date()
-    type.value = current?.type ?? 'expense'
+    type.value = current?.type ?? props.initialKind ?? 'expense'
     category.value = current?.type === 'income' ? '' : knownCategory(current?.category ?? '')
     paidWith.value = current ? resolvePaidWith(current) : 'cash'
+    expenseTag.value = current?.type === 'expense' ? normalizeExpenseTag(current.tag) : undefined
     note.value = current?.note ?? ''
     amount.value = current ? String(current.amount) : ''
     const clock = current?.date ?? new Date().toISOString()
@@ -252,17 +305,30 @@ watch([type, category, amount, txDate], () => {
 async function persist() {
   const parsed = Number(amount.value)
   if (!parsed || Number.isNaN(parsed) || parsed <= 0) return false
-  if (type.value === 'expense' && !category.value.trim()) return false
-  const clock = props.transaction?.date ?? new Date().toISOString()
+  if (type.value !== 'income' && !category.value.trim()) return false
+  const clock = props.planned?.date ?? props.transaction?.date ?? new Date().toISOString()
   const dateValue = applyTimeFrom(clock, txDate.value)
+  if (type.value === 'later') {
+    await savePlannedExpenseRecord({
+      id: props.planned?.id,
+      amount: parsed,
+      category: category.value,
+      note: note.value,
+      date: dateValue.toISOString(),
+    })
+    return true
+  }
+  if (props.planned) await removePlannedExpenseRecord(props.planned.id)
+  const kind = type.value === 'income' ? 'income' : 'expense'
   await saveTransactionRecord({
     id: props.transaction?.id,
     amount: parsed,
-    type: type.value,
+    type: kind,
     category: category.value,
     note: note.value,
     date: dateValue.toISOString(),
     paidWith: type.value === 'expense' ? paidWith.value : undefined,
+    tag: type.value === 'expense' ? expenseTag.value : undefined,
   })
   if (type.value === 'expense' && isPetrolCategory(category.value) && refuelDate.value) {
     try {
@@ -285,16 +351,25 @@ async function save(addAnother = false) {
     if (addAnother && !props.transaction) {
       note.value = ''
       amount.value = ''
+      expenseTag.value = undefined
       refuelTouched.value = false
       applySuggestedRefuel()
-      toast.success('Transaction added.')
+      toast.success(type.value === 'later' ? 'Upcoming item saved.' : 'Transaction added.')
       nextTick(() => focusField('amount'))
       return
     }
-    toast.success(props.transaction ? 'Transaction updated.' : 'Transaction added.')
+    toast.success(
+      type.value === 'later'
+        ? props.planned
+          ? 'Upcoming item updated.'
+          : 'Upcoming item saved.'
+        : props.transaction
+          ? 'Transaction updated.'
+          : 'Transaction added.',
+    )
     open.value = false
   } catch (error) {
-    toast.error(error instanceof Error ? error.message : 'Could not save the transaction.')
+    toast.error(error instanceof Error ? error.message : 'Could not save this.')
   } finally {
     saving.value = false
     saveAction.value = null
@@ -302,12 +377,20 @@ async function save(addAnother = false) {
 }
 
 async function remove() {
-  if (!props.transaction || saving.value) return
-  if (!window.confirm('Delete this transaction? This cannot be undone.')) return
+  if (saving.value) return
+  if (!props.transaction && !props.planned) return
   saving.value = true
   try {
-    await removeTransactionRecord(props.transaction.id)
-    toast.success('Transaction deleted.')
+    if (type.value === 'later' && props.planned) {
+      await removePlannedExpenseRecord(props.planned.id)
+      toast.success('Upcoming item deleted.')
+    } else if (props.transaction) {
+      await removeTransactionRecord(props.transaction.id)
+      toast.success('Transaction deleted.')
+    } else if (props.planned) {
+      await removePlannedExpenseRecord(props.planned.id)
+      toast.success('Upcoming item deleted.')
+    }
     open.value = false
   } catch (error) {
     toast.error(error instanceof Error ? error.message : 'Could not delete it.')
@@ -321,11 +404,10 @@ async function remove() {
   <Dialog v-model:open="open">
     <DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-lg">
       <DialogHeader>
-        <DialogTitle>{{ transaction ? 'Edit transaction' : 'Add transaction' }}</DialogTitle>
-        <DialogDescription>Saved to the same Supabase account as the phone app.</DialogDescription>
+        <DialogTitle>{{ dialogTitle }}</DialogTitle>
       </DialogHeader>
       <form class="grid gap-5" @submit.prevent="save(false)">
-        <div class="grid grid-cols-2 gap-1 rounded-full bg-muted p-1">
+        <div v-if="type !== 'later'" class="grid grid-cols-2 gap-1 rounded-full bg-muted p-1">
           <button
             type="button"
             class="rounded-full px-3 py-2 text-sm font-semibold text-muted-foreground"
@@ -343,8 +425,9 @@ async function remove() {
             Income
           </button>
         </div>
+        <p v-else class="text-sm text-muted-foreground">This stays off your balance.</p>
 
-        <div v-if="type === 'expense'" class="grid gap-2">
+        <div v-if="type !== 'income'" class="grid gap-2">
           <Label class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Category</Label>
           <div class="grid grid-cols-3 gap-2">
             <button
@@ -437,6 +520,22 @@ async function remove() {
           </div>
         </div>
 
+        <div v-if="type === 'expense'" class="grid gap-2">
+          <Label class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Tag (optional)</Label>
+          <div class="grid grid-cols-3 gap-2">
+            <button
+              v-for="item in EXPENSE_TAGS"
+              :key="item.id"
+              type="button"
+              class="rounded-lg border px-2 py-2 text-sm font-semibold text-muted-foreground"
+              :class="expenseTag === item.id ? 'border-foreground bg-accent font-extrabold text-foreground' : 'border-transparent bg-card'"
+              @click="expenseTag = expenseTag === item.id ? undefined : item.id"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </div>
+
         <div v-if="type === 'income'" class="flex flex-col items-center gap-2 py-2 text-center">
           <span class="flex size-16 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
             <Wallet class="size-7" />
@@ -450,14 +549,14 @@ async function remove() {
             id="note"
             v-model="note"
             class="h-11"
-            :placeholder="type === 'expense' ? 'e.g. Filled up tank' : 'e.g. Monthly salary'"
+            :placeholder="type === 'later' ? 'e.g. Rent, school fee' : type === 'income' ? 'e.g. Monthly salary' : 'e.g. Filled up tank'"
             @focus="noteFocused = true"
             @blur="noteFocused = false"
             @keydown.enter.prevent="focusField('amount')"
           />
           <div v-if="showSuggestions" class="grid gap-2">
             <p class="text-[11px] font-bold tracking-wide text-muted-foreground uppercase">
-              {{ type === 'expense' && category ? 'Recent in this category' : 'Suggested notes' }}
+              {{ type !== 'income' && category ? 'Recent in this category' : 'Suggested notes' }}
             </p>
             <div class="flex flex-wrap gap-2">
               <button
@@ -485,7 +584,7 @@ async function remove() {
           />
         </div>
 
-        <div class="grid gap-2">
+        <div v-if="type !== 'later'" class="grid gap-2">
           <Label class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Date</Label>
           <button
             type="button"
@@ -509,24 +608,43 @@ async function remove() {
           <DayCalendar v-if="showDatePicker" :selected="txDate" @select="pickDate" @close="showDatePicker = false" />
         </div>
 
-        <div class="grid gap-2" :class="transaction ? '' : 'grid-cols-2'">
+        <div class="grid gap-2" :class="transaction || planned ? '' : 'grid-cols-2'">
           <Button
-            v-if="!transaction"
+            v-if="!transaction && !planned"
             type="button"
             variant="outline"
+            class="h-11"
             :disabled="!canSave || saving"
             @click="save(true)"
           >
-            {{ saving && saveAction === 'add' ? 'Saving...' : 'Save and Add' }}
+            {{ saving && saveAction === 'add' ? 'Saving...' : 'Save & add another' }}
           </Button>
-          <Button type="submit" :disabled="!canSave || saving">
-            {{ saving && saveAction !== 'add' ? 'Saving...' : transaction ? 'Save changes' : 'Save' }}
+          <Button type="submit" class="h-11" :disabled="!canSave || saving">
+            {{
+              saving && saveAction !== 'add'
+                ? 'Saving...'
+                : type === 'later'
+                  ? planned
+                    ? 'Save changes'
+                    : 'Save'
+                  : transaction
+                    ? 'Save changes'
+                    : 'Save transaction'
+            }}
           </Button>
         </div>
-        <Button v-if="transaction" type="button" variant="outline" class="text-red-600" :disabled="saving" @click="remove">
-          Delete transaction
+        <Button v-if="transaction || planned" type="button" variant="outline" class="h-10 text-destructive hover:bg-destructive/10 hover:text-destructive" :disabled="saving" @click="deleteOpen = true">
+          {{ type === 'later' ? 'Delete' : 'Delete transaction' }}
         </Button>
       </form>
     </DialogContent>
   </Dialog>
+
+  <ConfirmDialog
+    v-model:open="deleteOpen"
+    :title="type === 'later' ? 'Delete this item?' : 'Delete transaction?'"
+    description="This action cannot be undone."
+    confirm-label="Delete"
+    @confirm="remove"
+  />
 </template>

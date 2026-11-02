@@ -1,8 +1,9 @@
 import { ref } from 'vue'
-import type { PaidWith, Transaction } from '@/lib/types'
+import { normalizeExpenseTag, type ExpenseTag, type PaidWith, type Transaction } from '@/lib/types'
 
 const CATEGORY_KEY = 'aco-web-categories'
 const PAID_KEY = 'aco-web-paid-with'
+const TAG_KEY = 'aco-web-expense-tag'
 const RECONCILE_KEY = 'aco-web-reconciliation'
 const CARRY_SKIP_KEY = 'aco-web-carry-skip'
 const CHECK_PROMPT_KEY = 'aco-web-check-prompt'
@@ -55,6 +56,57 @@ export function forgetPaidWith(id: string) {
   const map = paidMap()
   delete map[id]
   writePaidMap(map)
+}
+
+function tagMap() {
+  return readJson<Record<string, ExpenseTag>>(TAG_KEY, {})
+}
+
+function writeTagMap(map: Record<string, ExpenseTag>) {
+  localStorage.setItem(TAG_KEY, JSON.stringify(map))
+}
+
+export function rememberExpenseTag(id: string, tag?: ExpenseTag) {
+  const map = tagMap()
+  const clean = normalizeExpenseTag(tag)
+  if (clean) map[id] = clean
+  else delete map[id]
+  writeTagMap(map)
+}
+
+export function forgetExpenseTag(id: string) {
+  const map = tagMap()
+  delete map[id]
+  writeTagMap(map)
+}
+
+/** Fills a tag from this browser when the shared row does not have the field yet. */
+export function applyExpenseTagOverlay(rows: Transaction[], overlay: boolean) {
+  const map = tagMap()
+  let changed = false
+  const next = rows.map((tx) => {
+    if (tx.type !== 'expense') return tx
+    const savedOnRow = normalizeExpenseTag(tx.tag)
+    if (savedOnRow) {
+      if (map[tx.id] !== savedOnRow) {
+        map[tx.id] = savedOnRow
+        changed = true
+      }
+      return { ...tx, tag: savedOnRow }
+    }
+    if (!overlay) {
+      if (map[tx.id]) {
+        delete map[tx.id]
+        changed = true
+      }
+      return tx
+    }
+    const saved = normalizeExpenseTag(map[tx.id])
+    if (saved) return { ...tx, tag: saved }
+    return tx
+  })
+  if (changed) writeTagMap(map)
+  return next
 }
 
 /** Fills cash or online from this browser when the shared row does not have it yet. */

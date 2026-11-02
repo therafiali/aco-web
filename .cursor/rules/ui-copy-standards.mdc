@@ -1,0 +1,53 @@
+---
+description: UI copy standards — no infrastructure leaks, no internal jargon, no misplaced personalization
+alwaysApply: true
+---
+
+# UI Copy Standards
+
+## Never expose infrastructure to users
+
+Users must never see database names, cloud providers, or backend services in the UI.
+
+```vue
+<!-- BAD -->
+<p>Saved to the same Supabase account as the phone app.</p>
+<p>This profile is stored in Supabase and shared with the phone app.</p>
+<p>Logging one writes the expense to Supabase.</p>
+
+<!-- GOOD -->
+<p>Your changes sync automatically across all devices.</p>
+<p>Changes here are reflected across all your ACO devices.</p>
+<p>Logging an expense saves it to your account.</p>
+```
+
+**Banned words in any user-facing string:**
+`Supabase`, `Firebase`, `PostgreSQL`, `MySQL`, `AWS`, `GCP`, `Azure`, `Redis`, `S3`, `bucket`, `database`, `DB`, `server`, `API`, `endpoint`, `webhook`, `cron`
+
+## Never use internal product shorthand
+
+Use the full product name or clear user-centric language.
+
+```vue
+<!-- BAD -->
+<p>Use the same email and password as the phone app.</p>
+
+<!-- GOOD -->
+<p>Sign in to your ACO account.</p>
+```
+
+## Never address the logged-in user by name in subtitles
+
+Only use the user's name when it adds meaningful context (e.g. a greeting). Never use it in page subtitles where the user is always the only viewer.
+
+```vue
+<!-- BAD -->
+<p>Monthly statement for {{ profile.name || 'your account' }}.</p>
+
+<!-- GOOD: dynamic context about the data, not the user -->
+<p>A summary of your income and expenses for {{ format(current, 'MMMM yyyy') }}.</p>
+```
+
+## Rule of thumb
+
+Tell users **what** will happen. Never tell users **how** or **where** it happens.
