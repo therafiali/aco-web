@@ -21,9 +21,9 @@ onMounted(async () => {
         <p class="text-sm text-muted-foreground">Earlier chats stay in the list.</p>
       </div>
     </header>
-    <div class="flex min-h-0 flex-1 flex-col md:flex-row">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
       <AssistantChats class="max-h-56 min-h-0 shrink-0 overflow-hidden border-b md:h-full md:max-h-none md:w-72 md:border-r md:border-b-0" />
-      <div class="flex min-h-0 flex-1 flex-col">
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <AssistantThread variant="page" input-id="aco-assistant-page-input" />
       </div>
     </div>
