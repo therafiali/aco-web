@@ -57,7 +57,7 @@ function turnTime(value?: string) {
 </script>
 
 <template>
-  <div ref="scroller" class="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 md:px-6" aria-live="polite">
+  <div ref="scroller" class="min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 py-4 md:px-6" aria-live="polite">
     <div v-if="loadingHistory && !turns.length" class="flex items-center gap-2 text-sm text-muted-foreground">
       <Loader2 class="size-3.5 animate-spin" />
       Bringing this conversation back...
