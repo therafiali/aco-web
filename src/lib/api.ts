@@ -41,21 +41,41 @@ function optionalString(value: unknown) {
 
 let paidWithColumn: boolean | null = null
 let expenseTagColumn: boolean | null = null
-/** True once transactions_upsert_if_newer is confirmed; false after it is seen missing. */
-let txUpsertRpc: boolean | null = null
 
 const TX_UPSERT_RPC = 'transactions_upsert_if_newer'
+const GOALS_UPSERT_RPC = 'goals_upsert_if_newer'
+const GOAL_PROGRESS_UPSERT_RPC = 'goal_progress_upsert_if_newer'
+const REMINDERS_UPSERT_RPC = 'reminders_upsert_if_newer'
+
+/** RPC names confirmed missing; those calls fall back to a plain upsert. */
+const missingRpcNames = new Set<string>()
 
 function missingNamedColumn(error: { message?: string; code?: string } | null, column: string) {
   if (!error) return false
   return new RegExp(column, 'i').test(error.message ?? '')
 }
 
-/** True when the error means the conditional upsert migration is not deployed yet. */
-function missingTxUpsertRpc(error: { message?: string; code?: string } | null) {
+/** True when the error means the conditional upsert from the migration is not deployed yet. */
+function missingUpsertRpc(error: { message?: string; code?: string } | null, rpc: string) {
   if (!error) return false
   if (error.code === 'PGRST202' || error.code === '42883') return true
-  return new RegExp(TX_UPSERT_RPC, 'i').test(error.message ?? '')
+  return new RegExp(rpc, 'i').test(error.message ?? '')
+}
+
+/**
+ * Upload a row through the conditional upsert (applied only when it is newer
+ * than the stored copy); falls back to a plain upsert until the migration that
+ * creates the function is deployed.
+ */
+async function upsertIfNewer(rpc: string, table: string, row: Record<string, unknown>) {
+  if (!missingRpcNames.has(rpc)) {
+    const { error } = await supabase.rpc(rpc, { p_rows: [row] })
+    if (!error) return null
+    if (!missingUpsertRpc(error, rpc)) return error
+    missingRpcNames.add(rpc)
+  }
+  const { error } = await supabase.from(table).upsert(row, { onConflict: 'id' })
+  return error
 }
 
 export function expenseTagColumnAvailable() {
@@ -150,7 +170,8 @@ export function goalToRow(userId: string, goal: Goal) {
     period_anchor: goal.periodAnchor,
     is_active: goal.isActive,
     created_at: goal.createdAt,
-    updated_at: goal.updatedAt,
+    // Edit time: the upsert applies this row only when it is newer than the stored copy.
+    updated_at: goal.updatedAt ?? new Date().toISOString(),
   }
 }
 
@@ -171,7 +192,8 @@ export function reminderToRow(userId: string, reminder: Reminder) {
     enabled: reminder.enabled,
     is_active: reminder.isActive,
     created_at: reminder.createdAt,
-    updated_at: reminder.updatedAt,
+    // Edit time: the upsert applies this row only when it is newer than the stored copy.
+    updated_at: reminder.updatedAt ?? new Date().toISOString(),
   }
 }
 
@@ -279,21 +301,20 @@ export async function upsertTransaction(tx: Transaction) {
   let lastError: { message: string } | null = null
   for (let attempt = 0; attempt < 4; attempt++) {
     const row = transactionRow(userId, tx)
-    if (txUpsertRpc !== false) {
+    if (!missingRpcNames.has(TX_UPSERT_RPC)) {
       // Conditional upsert: applied only when this edit is newer than the stored row,
       // so saving from a stale fetch cannot overwrite a newer edit made on the phone.
       const { error } = await supabase.rpc(TX_UPSERT_RPC, { p_rows: [row] })
       if (!error) {
-        txUpsertRpc = true
         markOptionalColumnsReady()
         return
       }
-      if (!missingTxUpsertRpc(error)) {
+      if (!missingUpsertRpc(error, TX_UPSERT_RPC)) {
         lastError = error
         if (!noteOptionalColumns(error)) break
         continue
       }
-      txUpsertRpc = false
+      missingRpcNames.add(TX_UPSERT_RPC)
     }
     const { error } = await supabase.from('transactions').upsert(row, { onConflict: 'id' })
     if (!error) {
@@ -325,8 +346,7 @@ export async function fetchGoals() {
 
 export async function saveGoal(goal: Goal) {
   const userId = await requireUserId()
-  const { error } = await supabase.from('goals').upsert(goalToRow(userId, goal), { onConflict: 'id' })
-  fail(error)
+  fail(await upsertIfNewer(GOALS_UPSERT_RPC, 'goals', goalToRow(userId, goal)))
 }
 
 export async function fetchGoalProgress() {
@@ -341,18 +361,16 @@ export async function fetchGoalProgress() {
 
 export async function saveGoalProgress(entry: GoalProgressEntry) {
   const userId = await requireUserId()
-  const { error } = await supabase.from('goal_progress').upsert(
-    {
-      id: entry.id,
-      user_id: userId,
-      goal_id: entry.goalId,
-      date_key: entry.dateKey,
-      count: entry.count,
-      updated_at: entry.updatedAt,
-    },
-    { onConflict: 'id' },
-  )
-  fail(error)
+  const row = {
+    id: entry.id,
+    user_id: userId,
+    goal_id: entry.goalId,
+    date_key: entry.dateKey,
+    count: entry.count,
+    // Edit time: the upsert applies this row only when it is newer than the stored copy.
+    updated_at: entry.updatedAt ?? new Date().toISOString(),
+  }
+  fail(await upsertIfNewer(GOAL_PROGRESS_UPSERT_RPC, 'goal_progress', row))
 }
 
 export async function fetchReminders() {
@@ -368,8 +386,5 @@ export async function fetchReminders() {
 
 export async function saveReminder(reminder: Reminder) {
   const userId = await requireUserId()
-  const { error } = await supabase
-    .from('reminders')
-    .upsert(reminderToRow(userId, reminder), { onConflict: 'id' })
-  fail(error)
+  fail(await upsertIfNewer(REMINDERS_UPSERT_RPC, 'reminders', reminderToRow(userId, reminder)))
 }
