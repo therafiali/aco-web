@@ -41,10 +41,21 @@ function optionalString(value: unknown) {
 
 let paidWithColumn: boolean | null = null
 let expenseTagColumn: boolean | null = null
+/** True once transactions_upsert_if_newer is confirmed; false after it is seen missing. */
+let txUpsertRpc: boolean | null = null
+
+const TX_UPSERT_RPC = 'transactions_upsert_if_newer'
 
 function missingNamedColumn(error: { message?: string; code?: string } | null, column: string) {
   if (!error) return false
   return new RegExp(column, 'i').test(error.message ?? '')
+}
+
+/** True when the error means the conditional upsert migration is not deployed yet. */
+function missingTxUpsertRpc(error: { message?: string; code?: string } | null) {
+  if (!error) return false
+  if (error.code === 'PGRST202' || error.code === '42883') return true
+  return new RegExp(TX_UPSERT_RPC, 'i').test(error.message ?? '')
 }
 
 export function expenseTagColumnAvailable() {
@@ -63,6 +74,7 @@ export function transactionFromRow(row: Row): Transaction {
     date: asString(row.date),
     paidWith: paidRaw === 'online' || paidRaw === 'cash' ? paidRaw : undefined,
     tag: type === 'expense' ? normalizeExpenseTag(row.expense_tag ?? row.tag) : undefined,
+    updatedAt: optionalString(row.updated_at),
   }
 }
 
@@ -191,7 +203,7 @@ export async function saveProfile(profile: UserProfile) {
   fail(error)
 }
 
-const TX_COLUMNS = ['id', 'amount', 'type', 'category', 'note', 'date']
+const TX_COLUMNS = ['id', 'amount', 'type', 'category', 'note', 'date', 'updated_at']
 
 function txColumns() {
   const parts = [...TX_COLUMNS]
@@ -203,7 +215,7 @@ function txColumns() {
 function transactionQuery(userId: string, columns: string) {
   return supabase
     .from('transactions')
-    .select(columns as 'id, amount, type, category, note, date')
+    .select(columns as 'id, amount, type, category, note, date, updated_at')
     .eq('user_id', userId)
     .order('date', { ascending: false })
 }
@@ -250,7 +262,8 @@ function transactionRow(userId: string, tx: Transaction) {
     category: tx.category ?? null,
     note: tx.note ?? null,
     date: tx.date,
-    updated_at: new Date().toISOString(),
+    // Edit time: the upsert applies this row only when it is newer than the stored copy.
+    updated_at: tx.updatedAt ?? new Date().toISOString(),
   }
   if (paidWithColumn !== false) {
     row.paid_with = tx.type === 'expense' ? (tx.paidWith === 'online' ? 'online' : 'cash') : null
@@ -265,9 +278,24 @@ export async function upsertTransaction(tx: Transaction) {
   const userId = await requireUserId()
   let lastError: { message: string } | null = null
   for (let attempt = 0; attempt < 4; attempt++) {
-    const { error } = await supabase
-      .from('transactions')
-      .upsert(transactionRow(userId, tx), { onConflict: 'id' })
+    const row = transactionRow(userId, tx)
+    if (txUpsertRpc !== false) {
+      // Conditional upsert: applied only when this edit is newer than the stored row,
+      // so saving from a stale fetch cannot overwrite a newer edit made on the phone.
+      const { error } = await supabase.rpc(TX_UPSERT_RPC, { p_rows: [row] })
+      if (!error) {
+        txUpsertRpc = true
+        markOptionalColumnsReady()
+        return
+      }
+      if (!missingTxUpsertRpc(error)) {
+        lastError = error
+        if (!noteOptionalColumns(error)) break
+        continue
+      }
+      txUpsertRpc = false
+    }
+    const { error } = await supabase.from('transactions').upsert(row, { onConflict: 'id' })
     if (!error) {
       markOptionalColumnsReady()
       return

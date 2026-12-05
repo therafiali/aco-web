@@ -141,6 +141,8 @@ export async function saveTransactionRecord(input: {
     date: input.date,
     paidWith: input.type === 'expense' ? (input.paidWith === 'online' ? 'online' : 'cash') : undefined,
     tag: input.type === 'expense' ? normalizeExpenseTag(input.tag) : undefined,
+    // Edit time: the upsert applies this row only when it is newer than the stored copy.
+    updatedAt: new Date().toISOString(),
   }
   rememberPaidWith(tx.id, tx.paidWith)
   rememberExpenseTag(tx.id, tx.tag)
